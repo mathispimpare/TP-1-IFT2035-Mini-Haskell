@@ -7,4 +7,6 @@
 - [ ] Type Checkeur
 - [ ] Evaluateur
 
-## Contributions
+## Contributors
+<a href="https://github.com/mathispimpare"><img src="https://github.com/mathispimpare.png" width="60px" style="border-radius: 50%;" /></a>
+<a href="https://github.com/raphizyzik-max"><img src="https://github.com/raphizyzik-max.png" width="60px" style="border-radius: 50%;" /></a>
