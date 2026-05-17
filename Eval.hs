@@ -244,10 +244,6 @@ eval env (EVar sym) = lookupVar env sym
 
 eval env (ELam sym t expr) = VLam sym expr env
 
--- TODO: Évaluer une application f arg.
--- Évaluer f et arg, puis appliquer :
---   - si f est une VLam, étendre la fermeture et évaluer le corps
---   - si f est une VPrim, appeler la fonction primitive
 eval env (EApp f arg) = case eval env f of
   VLam sym body envF -> eval ((sym, eval env arg):envF) body
   VPrim fun -> fun (eval env arg)
