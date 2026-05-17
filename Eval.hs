@@ -241,14 +241,17 @@ lookupVar (_ : xs) sym = lookupVar xs sym
 eval :: Env -> Exp -> Value
 eval _ (EInt x) = VInt x
 eval env (EVar sym) = lookupVar env sym
--- TODO: Évaluer une abstraction lambda.
--- Un lambda s'évalue en une fermeture qui capture l'environnement courant.
-eval _ (ELam _ _ _) = error "TODO: implanter eval pour ELam"
+
+eval env (ELam sym t expr) = VLam sym expr env
+
 -- TODO: Évaluer une application f arg.
 -- Évaluer f et arg, puis appliquer :
 --   - si f est une VLam, étendre la fermeture et évaluer le corps
 --   - si f est une VPrim, appeler la fonction primitive
-eval _ (EApp _ _)   = error "TODO: implanter eval pour EApp"
+eval env (EApp f arg) = case eval env f of
+  VLam sym body envF -> eval ((sym, eval env arg):envF) body
+  VPrim fun -> fun (eval env arg)
+  _ -> error "Trying to apply a non-function."
 -- TODO: Évaluer un let.
 -- Toutes les liaisons sont mutuellement récursives :
 -- construire env2 = (noms ↦ valeurs) ++ env où les valeurs sont elles-mêmes
@@ -294,11 +297,18 @@ typeCheck env (EVar sym) = lookupSym env sym
 -- TODO: Vérifier le type d'un lambda.
 -- Le paramètre x de type t est ajouté à l'environnement pour typer le corps.
 -- Le type retourné est TArrow t typeCorps.
-typeCheck _ (ELam _ _ _) = error "TODO: implanter typeCheck pour ELam"
+typeCheck env (ELam sym t expr) = case typeCheck ((sym, t):env) expr of
+  Left err -> Left err
+  Right bodyType -> Right (TArrow t bodyType)
 -- TODO: Vérifier le type d'une application f arg.
 -- f doit avoir un type TArrow t1 t2, arg doit avoir le type t1.
 -- Le type retourné est t2.
-typeCheck _ (EApp _ _)   = error "TODO: implanter typeCheck pour EApp"
+typeCheck env (EApp f arg) = case (typeCheck env f, typeCheck env arg) of
+  (Right (TArrow t1 t2), Right t3) -> if t1 == t3
+    then Right t2
+    else Left "Argument's type does not match the input type of the function."
+  (Left err, _) -> Left err
+  (_, Left err) -> Left err
 -- TODO: Vérifier le type d'un let.
 -- Toutes les liaisons sont visibles les unes des autres (récursion mutuelle) :
 -- construire env2 avec les types déclarés, vérifier chaque expression,
