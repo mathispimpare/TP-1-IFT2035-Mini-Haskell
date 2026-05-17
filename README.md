@@ -4,8 +4,21 @@
 </p>
 
 ## Features
-- [ ] Type Checkeur
-- [ ] Evaluateur
+### typeCheck
+- [ ] Lambda
+- [ ] Application de fonction
+- [ ] Let mutuellement récursif
+- [ ] EData
+- [ ] ECase
+### eval
+- [ ] Lambda
+- [ ] Application de fonction
+- [ ] Let mutuellement récursif
+- [ ] EData
+- [ ] ECase
+### sexp2Exp
+- [ ] data
+- [ ] case
 
 ## Contributors
 <a href="https://github.com/mathispimpare"><img src="https://github.com/mathispimpare.png" width="60px" style="border-radius: 50%;" /></a>
