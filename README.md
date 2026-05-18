@@ -5,14 +5,14 @@
 
 ## Features
 ### typeCheck
-- [ ] Lambda
-- [ ] Application de fonction
+- [X] Lambda
+- [X] Application de fonction
 - [ ] Let mutuellement récursif
 - [ ] EData
 - [ ] ECase
 ### eval
-- [ ] Lambda
-- [ ] Application de fonction
+- [X] Lambda
+- [X] Application de fonction
 - [ ] Let mutuellement récursif
 - [ ] EData
 - [ ] ECase
