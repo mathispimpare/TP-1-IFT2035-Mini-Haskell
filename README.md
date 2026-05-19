@@ -7,13 +7,13 @@
 ### typeCheck
 - [X] Lambda
 - [X] Application de fonction
-- [ ] Let mutuellement récursif
+- [X] Let mutuellement récursif
 - [ ] EData
 - [ ] ECase
 ### eval
 - [X] Lambda
 - [X] Application de fonction
-- [ ] Let mutuellement récursif
+- [X] Let mutuellement récursif
 - [ ] EData
 - [ ] ECase
 ### sexp2Exp
