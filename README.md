@@ -8,16 +8,16 @@
 - [X] Lambda
 - [X] Application de fonction
 - [X] Let mutuellement récursif
-- [ ] EData
+- [X] EData
 - [ ] ECase
 ### eval
 - [X] Lambda
 - [X] Application de fonction
 - [X] Let mutuellement récursif
-- [ ] EData
+- [X] EData
 - [ ] ECase
 ### sexp2Exp
-- [ ] data
+- [X] data
 - [ ] case
 
 ## Contributors
