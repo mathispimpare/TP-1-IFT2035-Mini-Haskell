@@ -205,7 +205,10 @@ sexp2Exp (SList [SSym "data", SList _, _]) = error "TODO: implanter sexp2Exp pou
 -- Chaque motif est soit (Con corps) pour un constructeur sans argument,
 -- soit ((Con x y ...) corps) pour un constructeur avec variables liées.
 -- Retourner ECase avec l'expression scrutée et la liste des CasePattern.
-sexp2Exp (SList [SSym "case", _, SList _]) = error "TODO: implanter sexp2Exp pour ECase"
+sexp2Exp (SList [SSym "case", exprSexp, SList branchesSexp]) = do 
+  exprScrutinee <- sexp2Exp exprSexp
+  patterns <- mapM parseBranch branchesSexp
+  return $ ECase exprScrutinee patterns
 
 -- Application gauche-associative :
 -- (f a b c) → EApp (EApp (EApp f a) b) c
@@ -261,8 +264,15 @@ eval _ (EData _ _) = error "TODO: implanter eval pour EData"
 -- TODO: Évaluer un case.
 -- Évaluer l'expression scrutée (doit donner un VData).
 -- Trouver le motif dont le constructeur correspond, lier les variables
--- aux arguments du VData, puis évaluer le corps dans cet environnement étendu.
-eval _ (ECase _ _) = error "TODO: implanter eval pour ECase"
+-- aux arguments du VData, puis évaluer le corps dans c et environnement étendu.
+eval env (ECase expr branches) =
+  let valScrutinee = eval env expr
+  in case valScrutinee of
+       -- Si c'est bien un VData (ce qui est garanti par le typeCheck), on continue normalement :
+       VData nomConst argsValeurs -> evalBranch env nomConst argsValeurs branches
+       
+       -- LE FILET DE SÉCURITÉ : si par malheur ça n'est pas un VData, on lève une belle erreur :
+       _ -> error "Runtime Error : case sur une valeur non-Data"
 
 -- ===========================================================================
 -- Vérification de types
@@ -327,4 +337,80 @@ typeCheck _ (EData _ _) = error "TODO: implanter typeCheck pour EData"
 -- Vérifications supplémentaires :
 --   - tous les constructeurs du type doivent être couverts (exhaustivité)
 --   - tous les corps doivent avoir le même type
-typeCheck _ (ECase _ _) = error "TODO: implanter typeCheck pour ECase"
+typeCheck env (ECase expr branches) = do
+  -- 1. Vérifier que l'expression testée est bien un type algébrique
+  typeExpr <- typeCheck env expr
+  nomTypeData <- case typeExpr of
+    TData nom -> Right nom
+    _         -> Left "Type Error : l'expression du case doit être un type algébrique (Data)"
+
+  -- 2. Vérifier chaque branche individuellement
+  typesBranches <- mapM (checkBranch env nomTypeData) branches
+
+  -- 3. Vérifier que TOUTES les branches retournent exactement le même type
+  case typesBranches of
+    [] -> Left "Type Error : case vide"
+    (premierType : autresTypes) 
+      | all (== premierType) autresTypes -> Right premierType
+      | otherwise                        -> Left "Type Error : les branches ne retournent pas toutes le même type"
+
+-- Fonction d'aide pour analyser une seule branche d'un ECase
+parseBranch :: Sexp -> Either Error CasePattern
+
+-- Cas A : Motif sans argument
+parseBranch (SList [SSym constructeur, corpsSexp]) = do
+  corpsExp <- sexp2Exp corpsSexp
+  return (constructeur, [], corpsExp)
+  
+-- Cas B : Motif avec arguments liés
+parseBranch (SList [SList (SSym constructeur : varsSexp), corpsSexp]) = do
+  variables <- mapM id2Exp varsSexp
+  corpsExp <- sexp2Exp corpsSexp
+  return (constructeur, variables, corpsExp)
+  
+-- Cas d'erreur
+parseBranch _ = Left "Syntax Error : Ill formed case pattern"
+
+evalBranch :: Env -> Symbol -> [Value] -> [CasePattern] -> Value
+evalBranch env nomConst argsValeurs ((nomPat, varsPat, corps):reste)
+  -- Si le nom du constructeur correspond au motif actuel :
+  | nomConst == nomPat = 
+      -- On associe (zip) les noms des variables avec les valeurs réelles
+      let variablesLiees = zip varsPat argsValeurs
+          nouvelEnv = variablesLiees ++ env
+      -- On évalue le corps dans cet environnement étendu
+      in eval nouvelEnv corps
+      
+  -- Sinon, on passe à la branche suivante (appel récursif)
+  | otherwise = evalBranch env nomConst argsValeurs reste
+  
+-- Cas d'erreur (ne devrait pas arriver si le typeCheck garantit l'exhaustivité)
+evalBranch _ _ _ [] = error "Pattern matching failed: no matching branch"
+
+checkBranch :: Tenv -> Symbol -> CasePattern -> Either Error Type
+checkBranch env nomTypeData (nomConst, variables, corps) = do
+  -- a. Trouver le type du constructeur dans l'environnement
+  typeConst <- lookupSym env nomConst
+  
+  -- b. (LA PARTIE DIFFICILE RÉSOLUE) 
+  -- Petite fonction récursive qui "mange" les TArrow pour extraire les arguments
+  -- Elle retourne une paire : (Liste des types des arguments, Type de retour final)
+  let getArgsAndRetType (TArrow t1 t2) = 
+        let (args, ret) = getArgsAndRetType t2 
+        in (t1 : args, ret)
+      getArgsAndRetType tRetour = ([], tRetour) -- Cas de base : on est arrivé au bout
+      
+  let (typesAttendus, typeRetour) = getArgsAndRetType typeConst
+  
+  -- c. Vérifications de sécurité (très importantes pour le TP)
+  if typeRetour /= TData nomTypeData
+  then Left $ "Type Error : le constructeur " ++ nomConst ++ " ne correspond pas au type " ++ nomTypeData
+  else if length variables /= length typesAttendus
+  then Left $ "Type Error : mauvais nombre de variables pour le constructeur " ++ nomConst
+  else do
+    -- d. Associer les noms des variables à leurs types (zip) et étendre l'environnement
+    let variablesLiees = zip variables typesAttendus
+    let nouvelEnv = variablesLiees ++ env
+    
+    -- e. Typer le corps de la branche dans ce nouvel environnement
+    typeCheck nouvelEnv corps
