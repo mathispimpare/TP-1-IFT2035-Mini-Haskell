@@ -248,11 +248,10 @@ eval env (EApp f arg) = case eval env f of
   VLam sym body envF -> eval ((sym, eval env arg):envF) body
   VPrim fun -> fun (eval env arg)
   _ -> error "Trying to apply a non-function."
--- TODO: Évaluer un let.
--- Toutes les liaisons sont mutuellement récursives :
--- construire env2 = (noms ↦ valeurs) ++ env où les valeurs sont elles-mêmes
--- évaluées dans env2 (nœud de point fixe).
-eval _ (ELet _ _)   = error "TODO: implanter eval pour ELet"
+
+eval env (ELet defs expr) = let env2 = [(sym, eval env2 expr2) | (sym, _, expr2) <- defs]++env
+  in eval env2 expr
+
 -- TODO: Évaluer une déclaration data.
 -- Les constructeurs deviennent des valeurs dans l'environnement :
 --   - constructeur sans argument → VData "Nom" []
@@ -290,26 +289,25 @@ lookupSym (_ : xs) sym = lookupSym xs sym
 typeCheck :: Tenv -> Exp -> Either Error Type
 typeCheck _ (EInt _) = Right TInt
 typeCheck env (EVar sym) = lookupSym env sym
--- TODO: Vérifier le type d'un lambda.
--- Le paramètre x de type t est ajouté à l'environnement pour typer le corps.
--- Le type retourné est TArrow t typeCorps.
+
 typeCheck env (ELam sym t expr) = case typeCheck ((sym, t):env) expr of
   Left err -> Left err
   Right bodyType -> Right (TArrow t bodyType)
--- TODO: Vérifier le type d'une application f arg.
--- f doit avoir un type TArrow t1 t2, arg doit avoir le type t1.
--- Le type retourné est t2.
+
 typeCheck env (EApp f arg) = case (typeCheck env f, typeCheck env arg) of
   (Right (TArrow t1 t2), Right t3) -> if t1 == t3
     then Right t2
     else Left "Argument's type does not match the input type of the function."
   (Left err, _) -> Left err
   (_, Left err) -> Left err
--- TODO: Vérifier le type d'un let.
--- Toutes les liaisons sont visibles les unes des autres (récursion mutuelle) :
--- construire env2 avec les types déclarés, vérifier chaque expression,
--- puis typer le corps dans env2.
-typeCheck _ (ELet _ _)   = error "TODO: implanter typeCheck pour ELet"
+
+typeCheck env (ELet [] expr2) = typeCheck env expr2
+typeCheck env (ELet ((sym, t, expr1):restDefs) expr2) = let env2 = ((sym, t):[(sym2, t2) | (sym2, t2, _) <- restDefs]++env) in
+  case typeCheck env2 expr1 of
+    Left err -> Left err
+    Right t1 -> if t1 == t
+      then typeCheck env2 (ELet restDefs expr2)
+      else Left "Type mismatch in definitions."
 -- TODO: Vérifier le type d'une déclaration data.
 -- Vérifications à effectuer :
 --   1. Int ne peut pas être redéfini
