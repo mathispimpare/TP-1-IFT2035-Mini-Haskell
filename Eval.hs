@@ -2,6 +2,7 @@
 module Eval where
 
 import Parseur ( Sexp(..), Symbol )
+import Text.Parsec (parse)
 
 -- ===========================================================================
 -- Types
@@ -192,21 +193,13 @@ sexp2Exp (SList [SSym "let", SList definitions, body]) = do
             return (var, t', exp')
         def2Exp _ = Left "Syntax Error : Ill formed let definition"
 
--- TODO: Analyse d'une déclaration de types algébriques.
--- Syntaxe : (data ((NomType Con1 (Con2 T1 T2) ...) ...) corps)
--- Chaque type est une liste dont le premier élément est le nom du type,
--- suivis de ses constructeurs. Un constructeur est soit un symbole (0 argument)
--- soit une liste (nom + types des arguments).
--- Retourner EData avec la liste des NewDataType et le corps parsé.
-sexp2Exp (SList [SSym "data", SList _, _]) = error "TODO: implanter sexp2Exp pour EData"
+sexp2Exp (SList [SSym "data", SList declars, body]) = case parseDecl (SList declars) of
+  Left err -> Left err
+  Right newdatatype -> case sexp2Exp body of
+    Left err -> Left err
+    Right expr -> Right (EData newdatatype expr)
 
--- TODO: Analyse d'un filtrage par motif.
--- Syntaxe : (case expr ((Con1 corps1) ((Con2 x y) corps2) ...))
--- Chaque motif est soit (Con corps) pour un constructeur sans argument,
--- soit ((Con x y ...) corps) pour un constructeur avec variables liées.
--- Retourner ECase avec l'expression scrutée et la liste des CasePattern.
 sexp2Exp (SList [SSym "case", _, SList _]) = error "TODO: implanter sexp2Exp pour ECase"
-
 -- Application gauche-associative :
 -- (f a b c) → EApp (EApp (EApp f a) b) c
 sexp2Exp (SList (func : args)) = do
@@ -252,12 +245,12 @@ eval env (EApp f arg) = case eval env f of
 eval env (ELet defs expr) = let env2 = [(sym, eval env2 expr2) | (sym, _, expr2) <- defs]++env
   in eval env2 expr
 
--- TODO: Évaluer une déclaration data.
--- Les constructeurs deviennent des valeurs dans l'environnement :
---   - constructeur sans argument → VData "Nom" []
---   - constructeur avec n arguments → une suite de VPrim qui accumulent
---     les arguments et produisent un VData quand tous sont fournis.
-eval _ (EData _ _) = error "TODO: implanter eval pour EData"
+eval env (EData ndts body) =
+  let envData = concatMap evalDataType ndts
+      env' = envData ++ env
+  in eval env' body
+
+
 -- TODO: Évaluer un case.
 -- Évaluer l'expression scrutée (doit donner un VData).
 -- Trouver le motif dont le constructeur correspond, lier les variables
@@ -300,6 +293,7 @@ typeCheck env (EApp f arg) = case (typeCheck env f, typeCheck env arg) of
     else Left "Argument's type does not match the input type of the function."
   (Left err, _) -> Left err
   (_, Left err) -> Left err
+  (_, _) -> Left "Application malformation."
 
 typeCheck env (ELet [] expr2) = typeCheck env expr2
 typeCheck env (ELet ((sym, t, expr1):restDefs) expr2) = let env2 = ((sym, t):[(sym2, t2) | (sym2, t2, _) <- restDefs]++env) in
@@ -308,16 +302,11 @@ typeCheck env (ELet ((sym, t, expr1):restDefs) expr2) = let env2 = ((sym, t):[(s
     Right t1 -> if t1 == t
       then typeCheck env2 (ELet restDefs expr2)
       else Left "Type mismatch in definitions."
--- TODO: Vérifier le type d'une déclaration data.
--- Vérifications à effectuer :
---   1. Int ne peut pas être redéfini
---   2. Les noms de types sont tous distincts
---   3. Les noms de constructeurs sont tous distincts (globalement)
---   4. Les déclarations data ne peuvent pas être imbriquées
--- Chaque constructeur (Nom T1 T2) introduit une liaison dans l'environnement
--- de type : Nom :: T1 -> T2 -> NomType.
--- Le corps est ensuite typé dans cet environnement étendu.
-typeCheck _ (EData _ _) = error "TODO: implanter typeCheck pour EData"
+
+typeCheck env (EData _ (EData _ _)) = Left "Can't define a data in a data expression."
+typeCheck env (EData ndts body) = do
+  dataEnv <- typeCheckNdt ndts
+  typeCheck (dataEnv ++ env) body
 -- TODO: Vérifier le type d'un case.
 -- L'expression scrutée doit être de type TData nomType.
 -- Pour chaque motif :
@@ -328,3 +317,73 @@ typeCheck _ (EData _ _) = error "TODO: implanter typeCheck pour EData"
 --   - tous les constructeurs du type doivent être couverts (exhaustivité)
 --   - tous les corps doivent avoir le même type
 typeCheck _ (ECase _ _) = error "TODO: implanter typeCheck pour ECase"
+
+--eval (for EData)
+evalDataType :: NewDataType -> Env
+evalDataType (_, constructors) =
+  map evalConstructor constructors
+
+evalConstructor :: DataConstructor -> (Symbol, Value)
+evalConstructor (name, argTypes) =
+  (name, makeConstructor name (length argTypes))
+
+makeConstructor :: Symbol -> Int -> Value
+makeConstructor name arity =
+  build [] arity
+  where
+    build argsLeft 0 = VData name (reverse argsLeft)
+    build argsLeft n = VPrim (\v -> build (v : argsLeft) (n - 1))
+
+--typeCheck (for EData)
+typeCheckNdt :: [NewDataType] -> Either Error Tenv
+typeCheckNdt ndts
+  | "Int" `elem` typeNames =
+      Left "Cannot redefine Int."
+  | not (allDistinct typeNames) =
+      Left "Duplicate data type name."
+  | not (allDistinct constructorNames) =
+      Left "Duplicate constructor name."
+  | otherwise =
+      Right (concatMap constructorsToTenv ndts)
+  where
+    typeNames :: [Symbol]
+    typeNames = map fst ndts
+
+    constructorNames :: [Symbol]
+    constructorNames =
+      concatMap (\(_, constructors) -> map fst constructors) ndts
+
+constructorsToTenv :: NewDataType -> Tenv
+constructorsToTenv (typeName, constructors) =
+  map (constructorToType typeName) constructors
+
+constructorToType :: Symbol -> DataConstructor -> (Symbol, Type)
+constructorToType typeName (constructorName, argTypes) =
+  (constructorName, foldr TArrow (TData typeName) argTypes)
+
+allDistinct :: Eq a => [a] -> Bool
+allDistinct [] = True
+allDistinct (x:xs) =
+  x `notElem` xs && allDistinct xs
+
+
+--sexpr2Exp (for EData)
+parseDecl :: Sexp -> Either String [NewDataType]
+parseDecl (SList decls) =
+  mapM parseOneDecl decls
+parseDecl _ = Left "Syntax Error : ill formed data declaration"
+
+parseOneDecl :: Sexp -> Either String NewDataType
+parseOneDecl (SList (SSym typeName : constructors)) = do
+  cons <- mapM parseCons constructors
+  return (typeName, cons)
+parseOneDecl _ = Left "Syntax Error : ill formed type declaration"
+
+parseCons :: Sexp -> Either String DataConstructor
+parseCons (SSym name) =
+  Right (name, [])
+
+parseCons (SList (SSym name : types)) = do
+  ts <- mapM sexp2type types
+  return (name, ts)
+parseCons _ = Left "Syntax Error : ill formed constructor"
