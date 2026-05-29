@@ -330,22 +330,41 @@ typeCheck env (EData ndts body) = do
 --   - tous les constructeurs du type doivent être couverts (exhaustivité)
 --   - tous les corps doivent avoir le même type
 
+-- Typage d'un case (Exhaustivité parfaite)
 typeCheck env (ECase expr branches) = do
-  -- 1. Vérifier que l'expression testée est bien un type algébrique
+  -- 1. L'expression scrutée
   typeExpr <- typeCheck env expr
   nomTypeData <- case typeExpr of
     TData nom -> Right nom
     _         -> Left "Type Error : l'expression du case doit être un type algébrique (Data)"
+    
+  -- 2. EXHAUSTIVITÉ ET DOUBLONS
+  -- On cherche TOUS les constructeurs de ce type dans l'environnement.
+  -- Règle Haskell : un constructeur commence par une majuscule !
+  let getRetType (TArrow _ t2) = getRetType t2
+      getRetType t = t
+      
+      isConstructor sym = not (null sym) && head sym `elem` ['A'..'Z']
+      
+      constructeursAttendus = [ sym | (sym, t) <- env, isConstructor sym, getRetType t == TData nomTypeData ]
+      
+      nomsFournis = [ nom | (nom, _, _) <- branches ]
+      
+  if not (allDistinct nomsFournis)
+  then Left "Type Error : constructeurs dupliqués dans le case"
+  else if not (all (`elem` nomsFournis) constructeursAttendus) || not (all (`elem` constructeursAttendus) nomsFournis)
+  then Left "Type Error : exhaustivité non respectée (constructeur manquant ou invalide)"
+  else do
+    -- 3. Vérifier chaque branche
+    typesBranches <- mapM (checkBranch env nomTypeData) branches
+    
+    -- 4. Tous les corps doivent avoir le même type
+    case typesBranches of
+      [] -> Left "Type Error : case vide"
+      (premierType : autresTypes) 
+        | all (== premierType) autresTypes -> Right premierType
+        | otherwise -> Left "Type Error : les branches ne retournent pas toutes le même type"
 
-  -- 2. Vérifier chaque branche individuellement
-  typesBranches <- mapM (checkBranch env nomTypeData) branches
-
-  -- 3. Vérifier que TOUTES les branches retournent exactement le même type
-  case typesBranches of
-    [] -> Left "Type Error : case vide"
-    (premierType : autresTypes) 
-      | all (== premierType) autresTypes -> Right premierType
-      | otherwise                        -> Left "Type Error : les branches ne retournent pas toutes le même type"
 
 --eval (for EData)
 evalDataType :: NewDataType -> Env
@@ -455,23 +474,23 @@ checkBranch env nomTypeData (nomConst, variables, corps) = do
   -- a. Trouver le type du constructeur dans l'environnement
   typeConst <- lookupSym env nomConst
   
-  -- b. (LA PARTIE DIFFICILE RÉSOLUE) 
-  -- Petite fonction récursive qui "mange" les TArrow pour extraire les arguments
-  -- Elle retourne une paire : (Liste des types des arguments, Type de retour final)
+  -- b. Extraction des arguments et du type de retour
   let getArgsAndRetType (TArrow t1 t2) = 
         let (args, ret) = getArgsAndRetType t2 
         in (t1 : args, ret)
-      getArgsAndRetType tRetour = ([], tRetour) -- Cas de base : on est arrivé au bout
+      getArgsAndRetType tRetour = ([], tRetour) 
       
   let (typesAttendus, typeRetour) = getArgsAndRetType typeConst
   
-  -- c. Vérifications de sécurité (très importantes pour le TP)
+  -- c. Vérifications de sécurité
   if typeRetour /= TData nomTypeData
   then Left $ "Type Error : le constructeur " ++ nomConst ++ " ne correspond pas au type " ++ nomTypeData
   else if length variables /= length typesAttendus
   then Left $ "Type Error : mauvais nombre de variables pour le constructeur " ++ nomConst
+  else if not (allDistinct variables)  -- <-- CORRECTION ICI : Unicité garantie
+  then Left "Type Error : variables dupliquées dans le motif du case"
   else do
-    -- d. Associer les noms des variables à leurs types (zip) et étendre l'environnement
+    -- d. Associer les noms des variables à leurs types et étendre
     let variablesLiees = zip variables typesAttendus
     let nouvelEnv = variablesLiees ++ env
     
