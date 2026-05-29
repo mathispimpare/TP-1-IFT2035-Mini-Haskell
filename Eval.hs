@@ -2,7 +2,6 @@
 module Eval where
 
 import Parseur ( Sexp(..), Symbol )
-import Text.Parsec (parse)
 
 -- ===========================================================================
 -- Types
