@@ -152,17 +152,36 @@ reservedKeywords = ["lambda", "let", "case", "data", "Error"]
 --   (data ((Nom Con ...) ...) corps)→ EData   [à implanter]
 --   (case expr ((motif corps)...)) → ECase   [à implanter]
 --   (f arg1 arg2 ...)              → EApp (avec application gauche-associative)
-sexp2Exp :: Sexp -> Either Error  Exp
-sexp2Exp (SNum x) = Right $ EInt x
-sexp2Exp (SSym ident) | ident `elem` reservedKeywords
+
+-- 1. LA FONCTION RACINE (Niveau Global)
+-- C'est l'interface officielle inchangée pour Main.hs. Elle valide le data global.
+sexp2Exp :: Sexp -> Either Error Exp
+sexp2Exp (SList [SSym "data", SList declars, body]) = case parseDecl (SList declars) of
+  Left err -> Left err
+  Right newdatatype -> case sexp2ExpInner body of
+    Left err -> Left err
+    Right expr -> Right (EData newdatatype expr)
+sexp2Exp expr = sexp2ExpInner expr
+
+
+-- 2. LA FONCTION INTERNE (Récursive)
+-- Fidèle à 100% au code d'origine, simplement renommée pour suivre l'imbrication.
+sexp2ExpInner :: Sexp -> Either Error Exp
+
+-- L'unique ligne ajoutée pour intercepter et rejeter les data imbriqués :
+sexp2ExpInner (SList (SSym "data" : _)) = Left "Syntax Error : data imbriqué interdit"
+
+-- Réplication exacte du squelette du professeur :
+sexp2ExpInner (SNum x) = Right $ EInt x
+sexp2ExpInner (SSym ident) | ident `elem` reservedKeywords
   = Left $ ident ++ " is a reserved keyword"
-sexp2Exp (SSym ident) = Right $ EVar ident
-sexp2Exp (SList [SSym "lambda", SList [], _]) = Left "Syntax Error : No parameter"
+sexp2ExpInner (SSym ident) = Right $ EVar ident
+sexp2ExpInner (SList [SSym "lambda", SList [], _]) = Left "Syntax Error : No parameter"
 
 -- Désucrage des lambda multi-paramètres :
 -- (lambda ((x Int) (y Int)) corps) → ELam "x" TInt (ELam "y" TInt corps)
-sexp2Exp (SList [SSym "lambda", SList params, body]) = do
-  body' <- sexp2Exp body
+sexp2ExpInner (SList [SSym "lambda", SList params, body]) = do
+  body' <- sexp2ExpInner body
   params' <- mapM params2Exp params
   return $ mkLam params' body'
 
@@ -180,46 +199,39 @@ sexp2Exp (SList [SSym "lambda", SList params, body]) = do
 -- Analyse d'un let :
 -- (let ((x Int 5) (f (Int Int) (lambda ...))) corps)
 -- Les liaisons sont mutuellement récursives.
-sexp2Exp (SList [SSym "let", SList definitions, body]) = do
-  body' <- sexp2Exp body
+sexp2ExpInner (SList [SSym "let", SList definitions, body]) = do
+  body' <- sexp2ExpInner body
   params' <- mapM def2Exp definitions
   return $ ELet params' body'
 
   where def2Exp :: Sexp -> Either Error (Symbol, Type, Exp)
         def2Exp (SList [SSym var, t, exp]) = do
             t' <- sexp2type t
-            exp' <- sexp2Exp exp
+            exp' <- sexp2ExpInner exp
             return (var, t', exp')
         def2Exp _ = Left "Syntax Error : Ill formed let definition"
 
-sexp2Exp (SList [SSym "data", SList declars, body]) = case parseDecl (SList declars) of
-  Left err -> Left err
-  Right newdatatype -> case sexp2Exp body of
-    Left err -> Left err
-    Right expr -> Right (EData newdatatype expr)
-
-
-sexp2Exp (SList [SSym "case", exprSexp, SList branchesSexp]) = do 
-  exprScrutinee <- sexp2Exp exprSexp
+-- Analyse d'un case :
+sexp2ExpInner (SList [SSym "case", exprSexp, SList branchesSexp]) = do 
+  exprScrutinee <- sexp2ExpInner exprSexp
   patterns <- mapM parseBranch branchesSexp
   return $ ECase exprScrutinee patterns
 
 -- Application gauche-associative :
 -- (f a b c) → EApp (EApp (EApp f a) b) c
-sexp2Exp (SList (func : args)) = do
-  func' <- sexp2Exp func
-  arg' <- mapM sexp2Exp args
+sexp2ExpInner (SList (func : args)) = do
+  func' <- sexp2ExpInner func
+  arg' <- mapM sexp2ExpInner args
   return $ mkApp func' arg'
 
   where mkApp :: Exp -> [Exp] -> Exp
+        mkApp f [] = f
         mkApp f [arg] = EApp f arg
         mkApp f (a : as) =
           let inner = EApp f a
           in mkApp inner as
 
-
-sexp2Exp _ = Left "Syntax Error : Ill formed Sexp"
-
+sexp2ExpInner _ = Left "Syntax Error : Ill formed Sexp"
 -- ===========================================================================
 -- Évaluation
 -- ===========================================================================
@@ -306,13 +318,21 @@ typeCheck env (EApp f arg) = case (typeCheck env f, typeCheck env arg) of
   (_, Left err) -> Left err
   (_, _) -> Left "Application malformation."
 
-typeCheck env (ELet [] expr2) = typeCheck env expr2
-typeCheck env (ELet ((sym, t, expr1):restDefs) expr2) = let env2 = ((sym, t):[(sym2, t2) | (sym2, t2, _) <- restDefs]++env) in
-  case typeCheck env2 expr1 of
-    Left err -> Left err
-    Right t1 -> if t1 == t
-      then typeCheck env2 (ELet restDefs expr2)
-      else Left "Type mismatch in definitions."
+-- Typage d'un let (Mutuellement récursif + Unicité des noms)
+typeCheck env (ELet defs expr2) =
+  let nomsDefs = [sym | (sym, _, _) <- defs]
+  in if not (allDistinct nomsDefs)
+     then Left "Type Error : noms de variables dupliqués dans le let"
+     else 
+       -- 1. Créer l'environnement mutuellement récursif complet
+       let env2 = [(sym, t) | (sym, t, _) <- defs] ++ env
+       -- 2. Vérifier que chaque expression de définition a le bon type
+       in case mapM (\(_, t, exprDef) -> do
+                        tDef <- typeCheck env2 exprDef
+                        if t == tDef then Right t else Left "Type mismatch in definitions."
+                    ) defs of
+            Left err -> Left err
+            Right _  -> typeCheck env2 expr2
 
 typeCheck env (EData _ (EData _ _)) = Left "Can't define a data in a data expression."
 typeCheck env (EData ndts body) = do
@@ -330,22 +350,41 @@ typeCheck env (EData ndts body) = do
 --   - tous les constructeurs du type doivent être couverts (exhaustivité)
 --   - tous les corps doivent avoir le même type
 
+-- Typage d'un case (Exhaustivité parfaite)
 typeCheck env (ECase expr branches) = do
-  -- 1. Vérifier que l'expression testée est bien un type algébrique
+  -- 1. L'expression scrutée
   typeExpr <- typeCheck env expr
   nomTypeData <- case typeExpr of
     TData nom -> Right nom
     _         -> Left "Type Error : l'expression du case doit être un type algébrique (Data)"
+    
+  -- 2. EXHAUSTIVITÉ ET DOUBLONS
+  -- On cherche TOUS les constructeurs de ce type dans l'environnement.
+  -- Règle Haskell : un constructeur commence par une majuscule !
+  let getRetType (TArrow _ t2) = getRetType t2
+      getRetType t = t
+      
+      isConstructor sym = not (null sym) && head sym `elem` ['A'..'Z']
+      
+      constructeursAttendus = [ sym | (sym, t) <- env, isConstructor sym, getRetType t == TData nomTypeData ]
+      
+      nomsFournis = [ nom | (nom, _, _) <- branches ]
+      
+  if not (allDistinct nomsFournis)
+  then Left "Type Error : constructeurs dupliqués dans le case"
+  else if not (all (`elem` nomsFournis) constructeursAttendus) || not (all (`elem` constructeursAttendus) nomsFournis)
+  then Left "Type Error : exhaustivité non respectée (constructeur manquant ou invalide)"
+  else do
+    -- 3. Vérifier chaque branche
+    typesBranches <- mapM (checkBranch env nomTypeData) branches
+    
+    -- 4. Tous les corps doivent avoir le même type
+    case typesBranches of
+      [] -> Left "Type Error : case vide"
+      (premierType : autresTypes) 
+        | all (== premierType) autresTypes -> Right premierType
+        | otherwise -> Left "Type Error : les branches ne retournent pas toutes le même type"
 
-  -- 2. Vérifier chaque branche individuellement
-  typesBranches <- mapM (checkBranch env nomTypeData) branches
-
-  -- 3. Vérifier que TOUTES les branches retournent exactement le même type
-  case typesBranches of
-    [] -> Left "Type Error : case vide"
-    (premierType : autresTypes) 
-      | all (== premierType) autresTypes -> Right premierType
-      | otherwise                        -> Left "Type Error : les branches ne retournent pas toutes le même type"
 
 --eval (for EData)
 evalDataType :: NewDataType -> Env
@@ -455,23 +494,23 @@ checkBranch env nomTypeData (nomConst, variables, corps) = do
   -- a. Trouver le type du constructeur dans l'environnement
   typeConst <- lookupSym env nomConst
   
-  -- b. (LA PARTIE DIFFICILE RÉSOLUE) 
-  -- Petite fonction récursive qui "mange" les TArrow pour extraire les arguments
-  -- Elle retourne une paire : (Liste des types des arguments, Type de retour final)
+  -- b. Extraction des arguments et du type de retour
   let getArgsAndRetType (TArrow t1 t2) = 
         let (args, ret) = getArgsAndRetType t2 
         in (t1 : args, ret)
-      getArgsAndRetType tRetour = ([], tRetour) -- Cas de base : on est arrivé au bout
+      getArgsAndRetType tRetour = ([], tRetour) 
       
   let (typesAttendus, typeRetour) = getArgsAndRetType typeConst
   
-  -- c. Vérifications de sécurité (très importantes pour le TP)
+  -- c. Vérifications de sécurité
   if typeRetour /= TData nomTypeData
   then Left $ "Type Error : le constructeur " ++ nomConst ++ " ne correspond pas au type " ++ nomTypeData
   else if length variables /= length typesAttendus
   then Left $ "Type Error : mauvais nombre de variables pour le constructeur " ++ nomConst
+  else if not (allDistinct variables)  -- <-- CORRECTION ICI : Unicité garantie
+  then Left "Type Error : variables dupliquées dans le motif du case"
   else do
-    -- d. Associer les noms des variables à leurs types (zip) et étendre l'environnement
+    -- d. Associer les noms des variables à leurs types et étendre
     let variablesLiees = zip variables typesAttendus
     let nouvelEnv = variablesLiees ++ env
     
