@@ -15,10 +15,10 @@
 - [X] Application de fonction
 - [X] Let mutuellement récursif
 - [X] EData
-- [ ] ECase
+- [X] ECase
 ### sexp2Exp
 - [X] data
-- [ ] case
+- [X] case
 
 ## Contributors
 <a href="https://github.com/mathispimpare"><img src="https://github.com/mathispimpare.png" width="60px" style="border-radius: 50%;" /></a>

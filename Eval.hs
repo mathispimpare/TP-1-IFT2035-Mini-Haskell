@@ -152,19 +152,26 @@ reservedKeywords = ["lambda", "let", "case", "data", "Error"]
 --   (data ((Nom Con ...) ...) body)→ EData   [à implanter]
 --   (case expr ((motif body)...)) → ECase   [à implanter]
 --   (f arg1 arg2 ...)              → EApp (avec application gauche-associative)
-sexp2Exp :: Sexp -> Either Error  Exp
-sexp2Exp (SNum x) = Right (EInt x)
-sexp2Exp (SSym ident) | ident `elem` reservedKeywords
+sexp2Exp :: Sexp -> Either Error Exp
+sexp2Exp sexp
+  | hasNestedData sexp = Left "Syntax Error : nested data are forbidden."
+  | otherwise = sexp2ExpRaw sexp
+
+sexp2ExpRaw :: Sexp -> Either Error Exp
+sexp2ExpRaw (SNum x) = Right (EInt x)
+sexp2ExpRaw (SSym ident) | ident `elem` reservedKeywords
   = Left (ident ++ " is a reserved keyword")
-sexp2Exp (SSym ident) = Right (EVar ident)
-sexp2Exp (SList [SSym "lambda", SList [], _]) = Left "Syntax Error : No parameter"
+sexp2ExpRaw (SSym ident) = Right (EVar ident)
+sexp2ExpRaw (SList [SSym "lambda", SList [], _]) = Left "Syntax Error : No parameter"
 
 -- Désucrage des lambda multi-paramètres :
 -- (lambda ((x Int) (y Int)) body) → ELam "x" TInt (ELam "y" TInt body)
-sexp2Exp (SList [SSym "lambda", SList params, body]) = do
+sexp2ExpRaw (SList [SSym "lambda", SList params, body]) = do
   body' <- sexp2Exp body
   params' <- mapM params2Exp params
-  return (mkLam params' body')
+  if not (allDistinct (map fst params'))
+    then Left "Syntax Error : duplicated lambda parameters."
+    else return (mkLam params' body')
 
   where params2Exp :: Sexp -> Either Error (Symbol, Type)
         params2Exp (SList [SSym var, t]) = do
@@ -180,7 +187,7 @@ sexp2Exp (SList [SSym "lambda", SList params, body]) = do
 -- Analyse d'un let :
 -- (let ((x Int 5) (f (Int Int) (lambda ...))) body)
 -- Les liaisons sont mutuellement récursives.
-sexp2Exp (SList [SSym "let", SList definitions, body]) = do
+sexp2ExpRaw (SList [SSym "let", SList definitions, body]) = do
   body' <- sexp2Exp body
   params' <- mapM def2Exp definitions
   return (ELet params' body')
@@ -192,20 +199,24 @@ sexp2Exp (SList [SSym "let", SList definitions, body]) = do
             return (var, t', exp')
         def2Exp _ = Left "Syntax Error : Ill formed let definition"
 
-sexp2Exp (SList [SSym "data", SList declars, body]) = case parseDecl (SList declars) of
+sexp2ExpRaw (SList [SSym "data", SList [], _]) = Left "Syntax Error : no declarations."
+sexp2ExpRaw (SList [SSym "data", SList declars, body]) = case parseDecl (SList declars) of
   Left err -> Left err
   Right newdatatype -> case sexp2Exp body of
     Left err -> Left err
     Right expr -> Right (EData newdatatype expr)
 
-sexp2Exp (SList [SSym "case", exprSexp, SList branchesSexp]) = do 
+sexp2ExpRaw (SList [SSym "case", _, SList []]) = Left "Syntaxe Error : no case branch."
+sexp2ExpRaw (SList [SSym "case", exprSexp, SList branchesSexp]) = do 
   exprS <- sexp2Exp exprSexp
   patterns <- mapM parseBranch branchesSexp
   return (ECase exprS patterns)
 
+sexp2ExpRaw (SList [_]) =
+  Left "Syntax Error : Singleton expression"
 -- Application gauche-associative :
 -- (f a b c) → EApp (EApp (EApp f a) b) c
-sexp2Exp (SList (func : args)) = do
+sexp2ExpRaw (SList (func : args)) = do
   func' <- sexp2Exp func
   arg' <- mapM sexp2Exp args
   return (mkApp func' arg')
@@ -216,8 +227,7 @@ sexp2Exp (SList (func : args)) = do
           let inner = EApp f a
           in mkApp inner as
 
-
-sexp2Exp _ = Left "Syntax Error : Ill formed Sexp"
+sexp2ExpRaw _ = Left "Syntax Error : Ill formed Sexp"
 
 -- ===========================================================================
 -- Évaluation
@@ -293,20 +303,22 @@ typeCheck env (ELam sym t expr) = case typeCheck ((sym, t):env) expr of
 typeCheck env (EApp f arg) = case (typeCheck env f, typeCheck env arg) of
   (Right (TArrow t1 t2), Right t3) -> if t1 == t3
     then Right t2
-    else Left "Argument's type does not match the input type of the function."
+    else Left "Type Error : Argument's type does not match the input type of the function."
   (Left err, _) -> Left err
   (_, Left err) -> Left err
-  (_, _) -> Left "Application malformation."
+  (_, _) -> Left "Type Error : Application malformation."
 
+typeCheck env (ELet defs _)
+  | not (allDistinct [sym | (sym, _, _) <- defs]) =
+      Left "Type Error : duplicated let variable."
 typeCheck env (ELet [] expr2) = typeCheck env expr2
-typeCheck env (ELet ((sym, t, expr1):restDefs) expr2) = let env2 = ((sym, t):[(sym2, t2) | (sym2, t2, _) <- restDefs]++env) in
+typeCheck env (ELet ((sym, t, expr1):restDefs) expr2) = let env2 = ((sym,t):[(sym2, t2) | (sym2, t2, _) <- restDefs] ++env) in
   case typeCheck env2 expr1 of
     Left err -> Left err
     Right t1 -> if t1 == t
       then typeCheck env2 (ELet restDefs expr2)
-      else Left "Type mismatch in definitions."
+      else Left "Type Error : Type mismatch in definitions."
 
-typeCheck env (EData _ (EData _ _)) = Left "Can't define a data in a data expression."
 typeCheck env (EData ndts body) = do
   dataEnv <- typeCheckNdt ndts
   typeCheck (dataEnv ++ env) body
@@ -329,7 +341,7 @@ typeCheck env (ECase expr branches) = do
   if not (allDistinct names)
   then Left "Type Error : duplicated constructors in case expression."
   else if not (all (`elem` names) expectedCons) || not (all (`elem` expectedCons) names)
-  then Left "Type Error : missing or invalid constructor"
+  then Left "Type Error : missing or invalid constructor."
   else do
     branchesTypes <- mapM (checkBranch env nameTypeData) branches
     
@@ -391,7 +403,7 @@ allDistinct (x:xs) =
   x `notElem` xs && allDistinct xs
 
 
--- For sexpr2Exp EData
+-- For sexp2Exp EData
 parseDecl :: Sexp -> Either String [NewDataType]
 parseDecl (SList decls) =
   mapM parseOneDecl decls
@@ -411,6 +423,18 @@ parseCons (SList (SSym name : types)) = do
   ts <- mapM sexp2type types
   return (name, ts)
 parseCons _ = Left "Syntax Error : malformed constructor"
+
+-- Detect a data expression anywhere in a S-expression.
+containsDataSexp :: Sexp -> Bool
+containsDataSexp (SList (SSym "data" : _)) = True
+containsDataSexp (SList xs) = any containsDataSexp xs
+containsDataSexp _ = False
+
+-- Authorize data only if it is the root of the expression.
+-- In that case, we verify if the body does not contain any other data.
+hasNestedData :: Sexp -> Bool
+hasNestedData (SList [SSym "data", _, body]) = containsDataSexp body
+hasNestedData sexp = containsDataSexp sexp
 
 
 -- For sexp2Exp ECase
