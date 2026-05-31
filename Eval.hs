@@ -34,7 +34,7 @@ type DataConstructor = (Symbol, [Type])
 -- Ex. : (ListInt Nil (Cons Int ListInt)) → ("ListInt", [("Nil",[]), ("Cons",[TInt, TData "ListInt"])])
 type NewDataType = (Symbol, [DataConstructor])
 
--- Un motif de case : le nom du constructeur, les variables liées, et le body.
+-- Un motif de case : le nom du constructeur, les variables liées, et le corps.
 -- Ex. : ((Cons h t) (+ 1 n)) → ("Cons", ["h","t"], EApp ...)
 type CasePattern = (Symbol, [Symbol], Exp)
 
@@ -129,12 +129,12 @@ id2Exp _ = Left "Syntax Error : Expecting an identifier"
 -- Une liste de longueur n≥2 est interprétée comme n-1 flèches (associativité droite).
 sexp2type :: Sexp -> Either Error Type
 sexp2type (SSym "Int") = Right TInt
-sexp2type (SSym sym) = Right (TData sym)
+sexp2type (SSym sym) = Right $ TData sym
 sexp2type (SList [x]) = sexp2type x       -- (T) est équivalent à T
 sexp2type (SList (x : xs)) = do
   type1 <- sexp2type x
   type2 <- sexp2type (SList xs)
-  return (TArrow type1 type2)
+  return $ TArrow type1 type2
 sexp2type _ = Left "Ill formed type"
 
 -- Mots-clés réservés : ils ne peuvent pas être utilisés comme variables.
@@ -147,10 +147,10 @@ reservedKeywords = ["lambda", "let", "case", "data", "Error"]
 -- Syntaxe reconnue :
 --   n                              → EInt n
 --   x                              → EVar x
---   (lambda ((x T) ...) body)     → ELam (avec currying automatique)
---   (let ((x T expr) ...) body)   → ELet
---   (data ((Nom Con ...) ...) body)→ EData   [à implanter]
---   (case expr ((motif body)...)) → ECase   [à implanter]
+--   (lambda ((x T) ...) corps)     → ELam (avec currying automatique)
+--   (let ((x T expr) ...) corps)   → ELet
+--   (data ((Nom Con ...) ...) corps)→ EData   [à implanter]
+--   (case expr ((motif corps)...)) → ECase   [à implanter]
 --   (f arg1 arg2 ...)              → EApp (avec application gauche-associative)
 sexp2Exp :: Sexp -> Either Error Exp
 sexp2Exp sexp
@@ -158,20 +158,18 @@ sexp2Exp sexp
   | otherwise = sexp2ExpRaw sexp
 
 sexp2ExpRaw :: Sexp -> Either Error Exp
-sexp2ExpRaw (SNum x) = Right (EInt x)
+sexp2ExpRaw (SNum x) = Right $ EInt x
 sexp2ExpRaw (SSym ident) | ident `elem` reservedKeywords
-  = Left (ident ++ " is a reserved keyword")
-sexp2ExpRaw (SSym ident) = Right (EVar ident)
+  = Left $ ident ++ " is a reserved keyword"
+sexp2ExpRaw (SSym ident) = Right $ EVar ident
 sexp2ExpRaw (SList [SSym "lambda", SList [], _]) = Left "Syntax Error : No parameter"
 
 -- Désucrage des lambda multi-paramètres :
--- (lambda ((x Int) (y Int)) body) → ELam "x" TInt (ELam "y" TInt body)
+-- (lambda ((x Int) (y Int)) corps) → ELam "x" TInt (ELam "y" TInt corps)
 sexp2ExpRaw (SList [SSym "lambda", SList params, body]) = do
   body' <- sexp2Exp body
   params' <- mapM params2Exp params
-  if not (allDistinct (map fst params'))
-    then Left "Syntax Error : duplicated lambda parameters."
-    else return (mkLam params' body')
+  return $ mkLam params' body'
 
   where params2Exp :: Sexp -> Either Error (Symbol, Type)
         params2Exp (SList [SSym var, t]) = do
@@ -185,13 +183,12 @@ sexp2ExpRaw (SList [SSym "lambda", SList params, body]) = do
         mkLam _ _ = undefined -- Pattern impossible à rejoindre
 
 -- Analyse d'un let :
--- (let ((x Int 5) (f (Int Int) (lambda ...))) body)
+-- (let ((x Int 5) (f (Int Int) (lambda ...))) corps)
 -- Les liaisons sont mutuellement récursives.
-sexp2ExpRaw (SList [SSym "let", SList [], _]) = Left "Syntax Error : no variables declarations for let expression."
 sexp2ExpRaw (SList [SSym "let", SList definitions, body]) = do
   body' <- sexp2Exp body
   params' <- mapM def2Exp definitions
-  return (ELet params' body')
+  return $ ELet params' body'
 
   where def2Exp :: Sexp -> Either Error (Symbol, Type, Exp)
         def2Exp (SList [SSym var, t, exp]) = do
@@ -220,7 +217,7 @@ sexp2ExpRaw (SList [_]) =
 sexp2ExpRaw (SList (func : args)) = do
   func' <- sexp2Exp func
   arg' <- mapM sexp2Exp args
-  return (mkApp func' arg')
+  return $ mkApp func' arg'
 
   where mkApp :: Exp -> [Exp] -> Exp
         mkApp f [arg] = EApp f arg
@@ -287,7 +284,7 @@ tenv0 = [("+", TArrow TInt (TArrow TInt TInt)),
 -- Recherche d'un symbole dans l'environnement de typage.
 -- Retourne une erreur si le symbole n'est pas lié.
 lookupSym :: [(Symbol, Type)] -> Symbol -> Either Error Type
-lookupSym [] sym = Left ("Not in scope variable : " ++ show sym)
+lookupSym [] sym = Left $ "Not in scope variable : " ++ show sym
 lookupSym ((s,v) : _) sym | s == sym = Right v
 lookupSym (_ : xs) sym = lookupSym xs sym
 
