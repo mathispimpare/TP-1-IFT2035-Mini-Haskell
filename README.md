@@ -9,7 +9,7 @@
 - [X] Application de fonction
 - [X] Let mutuellement récursif
 - [X] EData
-- [ ] ECase
+- [X] ECase
 ### eval
 - [X] Lambda
 - [X] Application de fonction
