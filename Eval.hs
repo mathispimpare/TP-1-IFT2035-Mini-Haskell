@@ -187,6 +187,7 @@ sexp2ExpRaw (SList [SSym "lambda", SList params, body]) = do
 -- Analyse d'un let :
 -- (let ((x Int 5) (f (Int Int) (lambda ...))) body)
 -- Les liaisons sont mutuellement récursives.
+sexp2ExpRaw (SList [SSym "let", SList [], _]) = Left "Syntax Error : no variables declarations for let expression."
 sexp2ExpRaw (SList [SSym "let", SList definitions, body]) = do
   body' <- sexp2Exp body
   params' <- mapM def2Exp definitions
@@ -199,7 +200,7 @@ sexp2ExpRaw (SList [SSym "let", SList definitions, body]) = do
             return (var, t', exp')
         def2Exp _ = Left "Syntax Error : Ill formed let definition"
 
-sexp2ExpRaw (SList [SSym "data", SList [], _]) = Left "Syntax Error : no declarations."
+sexp2ExpRaw (SList [SSym "data", SList [], _]) = Left "Syntax Error : no declarations in case expression."
 sexp2ExpRaw (SList [SSym "data", SList declars, body]) = case parseDecl (SList declars) of
   Left err -> Left err
   Right newdatatype -> case sexp2Exp body of
