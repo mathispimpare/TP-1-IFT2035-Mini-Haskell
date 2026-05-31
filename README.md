@@ -1,6 +1,6 @@
 <h1 align="center">Mini Haskell</h1>
 <p align="center">
-    <img src="https://img.shields.io/badge/Haskell-5D4F85?logo=haskell&logoColor=white" />
+    <img src="https://img.shields.io/badge/Haskell-5D4F85?logo=haskell&logoColor=white&style=for-the-badge" />
 </p>
 
 ## Features
