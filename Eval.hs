@@ -2,7 +2,6 @@
 module Eval where
 
 import Parseur ( Sexp(..), Symbol )
-import Text.Parsec (parse)
 
 -- ===========================================================================
 -- Types
@@ -153,16 +152,21 @@ reservedKeywords = ["lambda", "let", "case", "data", "Error"]
 --   (data ((Nom Con ...) ...) corps)→ EData   [à implanter]
 --   (case expr ((motif corps)...)) → ECase   [à implanter]
 --   (f arg1 arg2 ...)              → EApp (avec application gauche-associative)
-sexp2Exp :: Sexp -> Either Error  Exp
-sexp2Exp (SNum x) = Right $ EInt x
-sexp2Exp (SSym ident) | ident `elem` reservedKeywords
+sexp2Exp :: Sexp -> Either Error Exp
+sexp2Exp sexp
+  | hasNestedData sexp = Left "Syntax Error : nested data are forbidden."
+  | otherwise = sexp2ExpRaw sexp
+
+sexp2ExpRaw :: Sexp -> Either Error Exp
+sexp2ExpRaw (SNum x) = Right $ EInt x
+sexp2ExpRaw (SSym ident) | ident `elem` reservedKeywords
   = Left $ ident ++ " is a reserved keyword"
-sexp2Exp (SSym ident) = Right $ EVar ident
-sexp2Exp (SList [SSym "lambda", SList [], _]) = Left "Syntax Error : No parameter"
+sexp2ExpRaw (SSym ident) = Right $ EVar ident
+sexp2ExpRaw (SList [SSym "lambda", SList [], _]) = Left "Syntax Error : No parameter"
 
 -- Désucrage des lambda multi-paramètres :
 -- (lambda ((x Int) (y Int)) corps) → ELam "x" TInt (ELam "y" TInt corps)
-sexp2Exp (SList [SSym "lambda", SList params, body]) = do
+sexp2ExpRaw (SList [SSym "lambda", SList params, body]) = do
   body' <- sexp2Exp body
   params' <- mapM params2Exp params
   return $ mkLam params' body'
@@ -181,7 +185,7 @@ sexp2Exp (SList [SSym "lambda", SList params, body]) = do
 -- Analyse d'un let :
 -- (let ((x Int 5) (f (Int Int) (lambda ...))) corps)
 -- Les liaisons sont mutuellement récursives.
-sexp2Exp (SList [SSym "let", SList definitions, body]) = do
+sexp2ExpRaw (SList [SSym "let", SList definitions, body]) = do
   body' <- sexp2Exp body
   params' <- mapM def2Exp definitions
   return $ ELet params' body'
@@ -193,16 +197,24 @@ sexp2Exp (SList [SSym "let", SList definitions, body]) = do
             return (var, t', exp')
         def2Exp _ = Left "Syntax Error : Ill formed let definition"
 
-sexp2Exp (SList [SSym "data", SList declars, body]) = case parseDecl (SList declars) of
+sexp2ExpRaw (SList [SSym "data", SList [], _]) = Left "Syntax Error : no declarations in case expression."
+sexp2ExpRaw (SList [SSym "data", SList declars, body]) = case parseDecl (SList declars) of
   Left err -> Left err
   Right newdatatype -> case sexp2Exp body of
     Left err -> Left err
     Right expr -> Right (EData newdatatype expr)
 
-sexp2Exp (SList [SSym "case", _, SList _]) = error "TODO: implanter sexp2Exp pour ECase"
+sexp2ExpRaw (SList [SSym "case", _, SList []]) = Left "Syntaxe Error : no case branch."
+sexp2ExpRaw (SList [SSym "case", exprSexp, SList branchesSexp]) = do 
+  exprS <- sexp2Exp exprSexp
+  patterns <- mapM parseBranch branchesSexp
+  return (ECase exprS patterns)
+
+sexp2ExpRaw (SList [_]) =
+  Left "Syntax Error : Singleton expression"
 -- Application gauche-associative :
 -- (f a b c) → EApp (EApp (EApp f a) b) c
-sexp2Exp (SList (func : args)) = do
+sexp2ExpRaw (SList (func : args)) = do
   func' <- sexp2Exp func
   arg' <- mapM sexp2Exp args
   return $ mkApp func' arg'
@@ -213,8 +225,7 @@ sexp2Exp (SList (func : args)) = do
           let inner = EApp f a
           in mkApp inner as
 
-
-sexp2Exp _ = Left "Syntax Error : Ill formed Sexp"
+sexp2ExpRaw _ = Left "Syntax Error : Ill formed Sexp"
 
 -- ===========================================================================
 -- Évaluation
@@ -251,11 +262,11 @@ eval env (EData ndts body) =
   in eval env' body
 
 
--- TODO: Évaluer un case.
--- Évaluer l'expression scrutée (doit donner un VData).
--- Trouver le motif dont le constructeur correspond, lier les variables
--- aux arguments du VData, puis évaluer le corps dans cet environnement étendu.
-eval _ (ECase _ _) = error "TODO: implanter eval pour ECase"
+eval env (ECase expr branches) =
+  let valS = eval env expr
+  in case valS of
+       VData constName valArgs -> evalBranch env constName valArgs branches
+       _ -> error "Case on a non-Data value."
 
 -- ===========================================================================
 -- Vérification de types
@@ -290,35 +301,57 @@ typeCheck env (ELam sym t expr) = case typeCheck ((sym, t):env) expr of
 typeCheck env (EApp f arg) = case (typeCheck env f, typeCheck env arg) of
   (Right (TArrow t1 t2), Right t3) -> if t1 == t3
     then Right t2
-    else Left "Argument's type does not match the input type of the function."
+    else Left "Type Error : Argument's type does not match the input type of the function."
   (Left err, _) -> Left err
   (_, Left err) -> Left err
-  (_, _) -> Left "Application malformation."
+  (_, _) -> Left "Type Error : Application malformation."
 
+typeCheck env (ELet defs _)
+  | not (allDistinct [sym | (sym, _, _) <- defs]) =
+      Left "Type Error : duplicated let variable."
 typeCheck env (ELet [] expr2) = typeCheck env expr2
-typeCheck env (ELet ((sym, t, expr1):restDefs) expr2) = let env2 = ((sym, t):[(sym2, t2) | (sym2, t2, _) <- restDefs]++env) in
+typeCheck env (ELet ((sym, t, expr1):restDefs) expr2) = let env2 = ((sym,t):[(sym2, t2) | (sym2, t2, _) <- restDefs] ++env) in
   case typeCheck env2 expr1 of
     Left err -> Left err
     Right t1 -> if t1 == t
       then typeCheck env2 (ELet restDefs expr2)
-      else Left "Type mismatch in definitions."
+      else Left "Type Error : Type mismatch in definitions."
 
-typeCheck env (EData _ (EData _ _)) = Left "Can't define a data in a data expression."
 typeCheck env (EData ndts body) = do
   dataEnv <- typeCheckNdt ndts
   typeCheck (dataEnv ++ env) body
--- TODO: Vérifier le type d'un case.
--- L'expression scrutée doit être de type TData nomType.
--- Pour chaque motif :
---   - retrouver le type du constructeur dans l'environnement
---   - lier les variables aux types des arguments du constructeur
---   - typer le corps dans cet environnement étendu
--- Vérifications supplémentaires :
---   - tous les constructeurs du type doivent être couverts (exhaustivité)
---   - tous les corps doivent avoir le même type
-typeCheck _ (ECase _ _) = error "TODO: implanter typeCheck pour ECase"
 
---eval (for EData)
+typeCheck env (ECase expr branches) = do
+  typeExpr <- typeCheck env expr
+  nameTypeData <- case typeExpr of
+    TData name -> Right name
+    _ -> Left "Type Error : case expression has to be a Data type."
+
+  let getRetType (TArrow _ t2) = getRetType t2
+      getRetType t = t
+      
+      isConstructor sym = not (null sym) && head sym `elem` ['A'..'Z']
+      
+      expectedCons = [sym | (sym, t) <- env, isConstructor sym, getRetType t == TData nameTypeData]
+      
+      names = [name | (name, _, _) <- branches]
+      
+  if not (allDistinct names)
+  then Left "Type Error : duplicated constructors in case expression."
+  else if not (all (`elem` names) expectedCons) || not (all (`elem` expectedCons) names)
+  then Left "Type Error : missing or invalid constructor."
+  else do
+    branchesTypes <- mapM (checkBranch env nameTypeData) branches
+    
+    case branchesTypes of
+      [] -> Left "Type Error : empty case"
+      (fstType : othTypes)
+        | all (== fstType) othTypes -> Right fstType
+        | otherwise -> Left "Type Error : different types between branches."
+
+
+-- ------Helpers------
+-- For eval EData
 evalDataType :: NewDataType -> Env
 evalDataType (_, constructors) =
   map evalConstructor constructors
@@ -334,7 +367,8 @@ makeConstructor name arity =
     build argsLeft 0 = VData name (reverse argsLeft)
     build argsLeft n = VPrim (\v -> build (v : argsLeft) (n - 1))
 
---typeCheck (for EData)
+
+-- For typeCheck EData
 typeCheckNdt :: [NewDataType] -> Either Error Tenv
 typeCheckNdt ndts
   | "Int" `elem` typeNames =
@@ -367,7 +401,7 @@ allDistinct (x:xs) =
   x `notElem` xs && allDistinct xs
 
 
---sexpr2Exp (for EData)
+-- For sexp2Exp EData
 parseDecl :: Sexp -> Either String [NewDataType]
 parseDecl (SList decls) =
   mapM parseOneDecl decls
@@ -377,7 +411,7 @@ parseOneDecl :: Sexp -> Either String NewDataType
 parseOneDecl (SList (SSym typeName : constructors)) = do
   cons <- mapM parseCons constructors
   return (typeName, cons)
-parseOneDecl _ = Left "Syntax Error : ill formed type declaration"
+parseOneDecl _ = Left "Syntax Error : malformed type declaration"
 
 parseCons :: Sexp -> Either String DataConstructor
 parseCons (SSym name) =
@@ -386,4 +420,64 @@ parseCons (SSym name) =
 parseCons (SList (SSym name : types)) = do
   ts <- mapM sexp2type types
   return (name, ts)
-parseCons _ = Left "Syntax Error : ill formed constructor"
+parseCons _ = Left "Syntax Error : malformed constructor"
+
+-- Detect a data expression anywhere in a S-expression.
+containsDataSexp :: Sexp -> Bool
+containsDataSexp (SList (SSym "data" : _)) = True
+containsDataSexp (SList xs) = any containsDataSexp xs
+containsDataSexp _ = False
+
+-- Authorize data only if it is the root of the expression.
+-- In that case, we verify if the body does not contain any other data.
+hasNestedData :: Sexp -> Bool
+hasNestedData (SList [SSym "data", _, body]) = containsDataSexp body
+hasNestedData sexp = containsDataSexp sexp
+
+
+-- For sexp2Exp ECase
+parseBranch :: Sexp -> Either Error CasePattern
+
+parseBranch (SList [SSym cons, bodySexp]) = do
+  bodyExp <- sexp2Exp bodySexp
+  return (cons, [], bodyExp)
+
+parseBranch (SList [SList (SSym cons : varsSexp), bodySexp]) = do
+  vars <- mapM id2Exp varsSexp
+  bodyExp <- sexp2Exp bodySexp
+  return (cons, vars, bodyExp)
+
+parseBranch _ = Left "Syntax Error : malformed case pattern"
+
+
+-- For eval ECase
+evalBranch :: Env -> Symbol -> [Value] -> [CasePattern] -> Value
+evalBranch env constName valArgs ((namePat, varsPat, body):rest)
+  | constName == namePat = 
+      let linkedVars = zip varsPat valArgs
+          newEnv = linkedVars ++ env
+      in eval newEnv body
+  | otherwise = evalBranch env constName valArgs rest
+evalBranch _ _ _ [] = error "Pattern matching failed: no matching branch"
+
+
+-- For typeCheck ECase
+checkBranch :: Tenv -> Symbol -> CasePattern -> Either Error Type
+checkBranch env nameTypeData (constName, vars, body) = do
+  consType <- lookupSym env constName
+  let getArgsAndRetType (TArrow t1 t2) = 
+        let (args, ret) = getArgsAndRetType t2 
+        in (t1 : args, ret)
+      getArgsAndRetType tOutput = ([], tOutput) 
+  let (expectedType, outputType) = getArgsAndRetType consType
+  
+  if outputType /= TData nameTypeData
+  then Left ("Type Error : constructor " ++ constName ++ " does not match the type." ++ nameTypeData)
+  else if length vars /= length expectedType
+  then Left ("Type Error : incorrect amount of variable for the constructor." ++ constName)
+  else if not (allDistinct vars)
+  then Left "Type Error : duplicated vars in case's pattern."
+  else do
+    let linkedVars = zip vars expectedType
+    let newEnv = linkedVars ++ env
+    typeCheck newEnv body
