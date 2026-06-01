@@ -1,3 +1,6 @@
+-- Mathis Pimparé (20340311)
+-- Raphael Alexandre Zyzik (20341491)
+
 {- HLINT ignore "Use record patterns" -}
 module Eval where
 
