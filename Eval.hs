@@ -1,3 +1,6 @@
+-- Mathis Pimparé (20340311)
+-- Raphael Alexandre Zyzik (20341491)
+
 {- HLINT ignore "Use record patterns" -}
 module Eval where
 
@@ -310,8 +313,9 @@ typeCheck env (ELet defs _)
   | not (allDistinct [sym | (sym, _, _) <- defs]) =
       Left "Type Error : duplicated let variable."
 typeCheck env (ELet [] expr2) = typeCheck env expr2
-typeCheck env (ELet ((sym, t, expr1):restDefs) expr2) = let env2 = ((sym,t):[(sym2, t2) | (sym2, t2, _) <- restDefs] ++env) in
-  case typeCheck env2 expr1 of
+typeCheck env (ELet ((sym, t, expr1):restDefs) expr2) = let
+  env2 = ((sym,t):[(sym2, t2) | (sym2, t2, _) <- restDefs] ++env)
+  in case typeCheck env2 expr1 of
     Left err -> Left err
     Right t1 -> if t1 == t
       then typeCheck env2 (ELet restDefs expr2)
@@ -458,7 +462,7 @@ evalBranch env constName valArgs ((namePat, varsPat, body):rest)
           newEnv = linkedVars ++ env
       in eval newEnv body
   | otherwise = evalBranch env constName valArgs rest
-evalBranch _ _ _ [] = error "Pattern matching failed: no matching branch"
+evalBranch _ _ _ [] = error "Pattern matching failed : no matching branch"
 
 
 -- For typeCheck ECase
